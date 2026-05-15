@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sistem Auto Scan Sensor Gelap</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', Arial, sans-serif;
+            background-color: #1e1e1e;
+            color: #fff;
+            text-align: center;
+            padding: 20px;
+        }
+        .scanner-container {
+            max-width: 400px;
+            margin: 20px auto;
+            background-color: #2d2d2d;
+            padding: 25px;
+            border-radius: 12px;
+            box-shadow: 0 6px 20px rgba(0,0,0,0.4);
+        }
+        video {
+            width: 100%;
+            border-radius: 8px;
+            transform: scaleX(-1); /* Efek cermin untuk kamera depan */
+            background-color: #000;
+            margin-bottom: 15px;
+        }
+        .status-box {
+            font-size: 18px;
+            font-weight: bold;
+            margin: 20px 0;
+            padding: 15px;
+            border-radius: 6px;
+            background-color: #444;
+            transition: 0.2s;
+        }
+        .sukses { background-color: #28a745; color: white; box-shadow: 0 0 15px #28a745; }
+        .proses { background-color: #ffc107; color: black; }
+        .gagal { background-color: #dc3545; color: white; }
+        
+        canvas { display: none; } 
+    </style>
+</head>
+<body>
+
+<div class="scanner-container">
+    <h2>Auto Scan Kartu</h2>
+    <p>Tempelkan kartu ke kamera depan. Sistem akan mendeteksi secara otomatis.</p>
+    
+    <video id="webcam" autoplay playsinline></video>
+    <canvas id="prosesCanvas"></canvas>
+
+    <div id="status" class="status-box">Menunggu Kamera...</div>
+    <p id="nilaiKegelapan">Nilai Kecerahan Layar: -</p>
+</div>
+
+<script>
+    const video = document.getElementById('webcam');
+    const canvas = document.getElementById('prosesCanvas');
+    const ctx = canvas.getContext('2d');
+    const statusDiv = document.getElementById('status');
+    const nilaiTeks = document.getElementById('nilaiKegelapan');
+
+    const AMBANG_BATAS_HITAM = 35; // Batas kegelapan (0-255). Di bawah ini dianggap hitam.
+    let sedangMembunyikanLonceng = false; // Mencegah lonceng berbunyi berisik berulang-ulang dalam satu kali scan
+
+    // Fungsi suara lonceng digital (Web Audio API)
+    function bunyikanSuaraLonceng() {
+        if (sedangMembunyikanLonceng) return; // Jika lonceng masih berbunyi, jangan ditumpuk
+        sedangMembunyikanLonceng = true;
+
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        
+        const osc1 = audioCtx.createOscillator();
+        const gain1 = audioCtx.createGain();
+        osc1.type = 'sine';
+        osc1.frequency.setValueAtTime(880, audioCtx.currentTime); 
+        gain1.gain.setValueAtTime(0.6, audioCtx.currentTime);
+        gain1.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 1.2);
+        
+        const osc2 = audioCtx.createOscillator();
+        const gain2 = audioCtx.createGain();
+        osc2.type = 'sine';
+        osc2.frequency.setValueAtTime(1200, audioCtx.currentTime); 
+        gain2.gain.setValueAtTime(0.3, audioCtx.currentTime);
+        gain2.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.8);
+
+        osc1.connect(gain1);
+        gain1.connect(audioCtx.destination);
+        osc2.connect(gain2);
+        gain2.connect(audioCtx.destination);
+        
+        osc1.start();
+        osc2.start();
+        osc1.stop(audioCtx.currentTime + 1.2);
+        osc2.stop(audioCtx.currentTime + 0.8);
+
+        // Beri jeda 2 detik sebelum lonceng bisa berbunyi lagi untuk scan berikutnya
+        setTimeout(() => {
+            sedangMembunyikanLonceng = false;
+        }, 2000);
+    }
+
+    // 1. Mengaktifkan Kamera Depan Otomatis
+    async function aktifkanKamera() {
+        try {
+            const stream = await navigator.mediaDevices.getUserMedia({
+                video: { facingMode: "user" }
+            });
+            video.srcObject = stream;
+            statusDiv.innerText = "Sistem Aktif: Tempelkan Kartu";
+            statusDiv.className = "status-box proses";
+            
+            // Jalankan deteksi otomatis setiap 0.1 detik (100 milidetik) agar sangat responsif
+            video.addEventListener('play', () => {
+                setInterval(autoAnalisaKamera, 100); 
+            });
+        } catch (err) {
+            statusDiv.innerText = "Gagal mengakses kamera depan.";
+            statusDiv.className = "status-box gagal";
+        }
+    }
+
+    // 2. Pemrosesan Gambar Latar Belakang (Looping)
+    function autoAnalisaKamera() {
+        if (video.paused || video.ended) return;
+
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+        const dataGambar = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const piksel = dataGambar.data;
+        
+        let totalKecerahan = 0;
+        let jumlahPiksel = 0;
+
+        for (let i = 0; i < piksel.length; i += 4) {
+            const r = piksel[i];
+            const g = piksel[i+1];
+            const b = piksel[i+2];
+            const kecerahanPiksel = (0.2126 * r) + (0.7152 * g) + (0.0722 * b);
+            
+            totalKecerahan += kecerahanPiksel;
+            jumlahPiksel++;
+        }
+
+        const rataRataKecerahan = Math.floor(totalKecerahan / jumlahPiksel);
+        nilaiTeks.innerText = "Nilai Kecerahan Layar: " + rataRataKecerahan;
+
+        // 3. Deteksi Otomatis Kondisi Layar Hitam
+        if (rataRataKecerahan < AMBANG_BATAS_HITAM) {
+            statusDiv.innerText = "✅ BERHASIL DI SCAN!";
+            statusDiv.className = "status-box sukses";
+            bunyikanSuaraLonceng(); // Lonceng otomatis berbunyi
+        } else {
+            statusDiv.innerText = "Silakan Tempelkan Kartu...";
+            statusDiv.className = "status-box proses";
+        }
+    }
+
+    window.onload = aktifkanKamera;
+</script>
+
+</body>
+</html>
+
